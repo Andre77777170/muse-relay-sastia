@@ -70,7 +70,7 @@ function parseMessage(m, bot, fullChat) {
   // Telegram offsets and JS string indexes both count UTF-16 code units.
   const mentions = entities.filter(e =>
     (e.type === "text_mention" && e.user?.id === bot.id) ||
-    (e.type === "mention" && text.slice(e.offset, e.offset + e.length).toLowerCase() === "@" + bot.username)
+    (e.type === "mention" && text.slice(e.offset, e.offset + e.length).toLowerCase() === "@" + String(bot.username ?? "").toLowerCase())
   );
   if (isGroup && !toBot && !mentions.length && !fullChat) return null;
   let prompt = text;
@@ -152,16 +152,21 @@ export async function receive(update, env, ctx, bot, ownerRevision) {
       const raw = m.text ?? m.caption ?? "";
       const addressed = (m.entities ?? m.caption_entities ?? []).some(e => bots.some(b =>
         (e.type === "text_mention" && e.user?.id === b.id) ||
-        (e.type === "mention" && raw.slice(e.offset + 1, e.offset + e.length).toLowerCase() === b.username)));
+        (e.type === "mention" && raw.slice(e.offset + 1, e.offset + e.length).toLowerCase() === String(b.username ?? "").toLowerCase())));
       if (addressed || bots.some(b => b.id === m.reply_to_message?.from?.id)) return;
       if (moderator && moderator.bot_id !== bot.id) return;
     }
     if (m.from.is_bot) {
-      // One response to an external bot after a human spoke. Bot traffic alone cannot sustain a loop.
-      const last = await db.prepare(`SELECT is_bot FROM group_messages WHERE chat_id=? AND thread_id IS ?
-        AND message_id<? AND created>unixepoch()-600 ORDER BY message_id DESC LIMIT 1`)
-        .bind(m.chat.id, thread, m.message_id).first();
-      if (!last || last.is_bot) return;
+      // Allow a long cross-bot discussion, bounded to 30 external-bot messages
+      // in two hours since the last human message. This prevents endless loops
+      // while letting Ajeng's bots keep discussing without her prompting each turn.
+      const chain = await db.prepare(`SELECT COUNT(*) AS n FROM group_messages
+        WHERE chat_id=? AND thread_id IS ? AND is_bot=1 AND message_id<?
+          AND created>unixepoch()-7200
+          AND message_id>COALESCE((SELECT MAX(message_id) FROM group_messages
+            WHERE chat_id=? AND thread_id IS ? AND is_bot=0 AND message_id<?), 0)`)
+        .bind(m.chat.id, thread, m.message_id, m.chat.id, thread, m.message_id).first();
+      if (!chain || chain.n > 30) return;
       payload.trigger = "external_bot";
     }
   }
@@ -214,6 +219,7 @@ export async function publish(env, job, event, upload) {
     await env.DB.prepare("UPDATE jobs SET file_message_id=? WHERE id=? AND lease=? AND muse_id=?")
       .bind(sent.message_id, job.id, job.lease, job.muse_id).run();
   }
+
   const trace = event.tools?.length ? "🛠 " + event.tools.join(" → ") : "";
   const body = [trace, event.text.trim()].filter(Boolean).join("\n\n") || (ids.length ? "附件已发送。" : "");
   const final = event.type === "done";
@@ -236,3 +242,5 @@ export async function publish(env, job, event, upload) {
     }
   }
 }
+
+      

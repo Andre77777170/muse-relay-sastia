@@ -64,7 +64,7 @@ export async function privateReply(env, job, event) {
   const message = JSON.parse(job.payload);
   const turn = {
     user: detail(message.text, message.attachment?.kind),
-    assistant: detail(event.text.trim(), event.file_kind),
+    assistant: detail((event.private_text ?? event.text).trim(), event.file_kind),
   };
   const box = await seal(env, boxId(session, job.id), JSON.stringify(turn));
   const db = env.DB;
