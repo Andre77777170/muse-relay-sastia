@@ -221,6 +221,8 @@ action("ownerSettings", () => {
 });
 action("ownerForm", async () => {
   const id = $("ownerId").value.trim();
+  const question = id ? "确认将所有机器人的最高指令权限授予 Telegram 用户 " + id + "？" : "确认解除全局最高权限账号绑定？";
+  if (!confirm(question)) return;
   const result = await api("owner", { owner_id: id });
   state.owner_id = result.owner_id;
   $("dialog").close();
