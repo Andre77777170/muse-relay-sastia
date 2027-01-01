@@ -722,6 +722,7 @@ await skip(other,nextSpeaker);
 // Owner group request can continue privately; destination is derived by Worker.
 await deliver(944,79,-99,"@oldbot Sarah, lanjut chat pribadi",[{type:"mention",offset:0,length:7}]);
 const nonOwnerPrivate=await poll(service.key);
+assert.doesNotMatch(nonOwnerPrivate.system_prompt,/WAJIB LANJUT PRIBADI|private_text/);
 const sentBeforePrivate=sent.length;
 await request("/v1/event",{...event(nonOwnerPrivate,"Siap, lanjut di chat pribadi."),private_text:"halo"},auth(service.key),403);
 assert.equal(sent.length,sentBeforePrivate);
@@ -731,6 +732,9 @@ await skip(other,await poll(other.key));
 await deliver(945,ownerId,-99,"@oldbot Sarah, lanjut chat pribadi soal menu",[{type:"mention",offset:0,length:7}]);
 const ownerPrivate=await poll(service.key);
 assert.equal(ownerPrivate.is_owner,true);
+assert.match(ownerPrivate.system_prompt,/WAJIB LANJUT PRIBADI[\s\S]*text persis "Siap, lanjut di chat pribadi\."[\s\S]*field top-level private_text/);
+assert.match(ownerPrivate.system_prompt,/langsung melanjutkan topik dari konteks grup[\s\S]*keputusan atau hal yang sudah dibahas[\s\S]*pertanyaan yang masih terbuka[\s\S]*langkah atau pertanyaan berikutnya/);
+assert.match(ownerPrivate.system_prompt,/Dilarang mengatakan sesi pribadi belum ada riwayat\/topik terakhir[\s\S]*dilarang menyuruh owner chat manual[\s\S]*meminta owner menyebutkan ulang topik/);
 await request("/v1/event",{...event(ownerPrivate,"Siap, lanjut di chat pribadi."),private_text:"Pembuka pribadi",private_chat_id:79},auth(service.key),400);
 assert.equal(sent.length,sentBeforePrivate+1);
 const privateDone={...event(ownerPrivate,"Siap, lanjut di chat pribadi."),private_text:"Kita lanjut soal menu. Pilihan mana yang mau dibahas dulu?"};
@@ -756,6 +760,7 @@ assert.equal(replies.at(-1).text,"Balasan grup non-owner.");
 await skip(other,await poll(other.key));
 await deliver(948,ownerId,-99,"@oldbot Sarah, bahas menu",[{type:"mention",offset:0,length:7}]);
 const ordinaryOwner=await poll(service.key);
+assert.doesNotMatch(ordinaryOwner.system_prompt,/WAJIB LANJUT PRIBADI|private_text/);
 await finish(service.key,ordinaryOwner,"Balasan grup owner biasa.");
 assert.deepEqual([replies.at(-1).chat_id,replies.at(-1).text],[-99,"Balasan grup owner biasa."]);
 await skip(other,await poll(other.key));
@@ -783,6 +788,7 @@ assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
 await skip(other,await poll(other.key));
 await deliver(952,ownerId,-99,"@AdelRendang_Bot lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:17}]);
 const otherBotPrivate=await poll(service.key);
+assert.doesNotMatch(otherBotPrivate.system_prompt,/WAJIB LANJUT PRIBADI|private_text/);
 await finish(service.key,otherBotPrivate,"Balasan grup untuk bot lain.");
 assert.deepEqual([replies.at(-1).chat_id,replies.at(-1).text],[-99,"Balasan grup untuk bot lain."]);
 await skip(other,await poll(other.key));
@@ -799,6 +805,7 @@ for (const [index,{name,username,text,mention}] of [
   const tag=text.split(" ")[0];
   await deliver(953+index,ownerId,-99,text,mention?[{type:"mention",offset:0,length:tag.length}]:[]);
   const job=await poll(service.key);
+  assert.match(job.system_prompt,/WAJIB LANJUT PRIBADI[\s\S]*private_text[\s\S]*Dilarang mengatakan sesi pribadi belum ada riwayat/);
   await finish(service.key,job,`Kita lanjut di pribadi bersama ${name}.`);
   assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
     [ownerId,`Kita lanjut di pribadi bersama ${name}.`],
