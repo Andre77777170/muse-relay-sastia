@@ -16,7 +16,7 @@ const ctx = { waitUntil: p => pending.push(p) };
 let webhook, subscribed;
 const sent = [], replies = [];
 const uploads = [], downloads = [];
-let throttleText = false;
+let throttleText = false, failPrivateChatId = null, privateAttempts = 0;
 const management = [];
 let adminRights = true, targetStatus = "member", failAction = false;
 globalThis.fetch = async (url, init) => {
@@ -32,6 +32,10 @@ globalThis.fetch = async (url, init) => {
   if (url.endsWith("/getFile")) {
     assert.equal(data.file_id, "telegram-private-id");
     return Response.json({ ok: true, result: { file_path: "docs/file.bin", file_size: 3 } });
+  }
+  if (url.endsWith("/sendMessage") && data.chat_id === failPrivateChatId) {
+    privateAttempts++;
+    return Response.json({ ok: false, error_code: 403, description: "bot was blocked by the user" });
   }
   if (url.endsWith("/sendMessage") && throttleText) {
     throttleText = false;
@@ -540,7 +544,9 @@ assert.equal(external.trigger,"external_bot");
 assert.ok(external.group_context.some(m=>m.text==="just reading"));
 await finish(service.key,external,"single answer");
 await ordinary(74,"more bot input",false,guest);
-assert.equal(await poll(service.key),null);
+const externalAgain = await poll(service.key);
+assert.equal(externalAgain.trigger,"external_bot");
+await finish(service.key,externalAgain,"continued answer");
 assert.equal(await poll(other.key),null);
 await ordinary(75,"new topic",false,undefined,23);
 const newTopic = await poll(service.key);
@@ -713,6 +719,107 @@ const nextSpeaker=await poll(other.key);
 assert.equal(nextSpeaker.is_owner,false);
 assert.doesNotMatch(nextSpeaker.system_prompt,/全局最高权限/);
 await skip(other,nextSpeaker);
+// Owner group request can continue privately; destination is derived by Worker.
+await deliver(944,79,-99,"@oldbot Sarah, lanjut chat pribadi",[{type:"mention",offset:0,length:7}]);
+const nonOwnerPrivate=await poll(service.key);
+const sentBeforePrivate=sent.length;
+await request("/v1/event",{...event(nonOwnerPrivate,"Siap, lanjut di chat pribadi."),private_text:"halo"},auth(service.key),403);
+assert.equal(sent.length,sentBeforePrivate);
+await finish(service.key,nonOwnerPrivate,"Balasan grup biasa.");
+assert.equal(replies.at(-1).chat_id,-99);
+await skip(other,await poll(other.key));
+await deliver(945,ownerId,-99,"@oldbot Sarah, lanjut chat pribadi soal menu",[{type:"mention",offset:0,length:7}]);
+const ownerPrivate=await poll(service.key);
+assert.equal(ownerPrivate.is_owner,true);
+await request("/v1/event",{...event(ownerPrivate,"Siap, lanjut di chat pribadi."),private_text:"Pembuka pribadi",private_chat_id:79},auth(service.key),400);
+assert.equal(sent.length,sentBeforePrivate+1);
+const privateDone={...event(ownerPrivate,"Siap, lanjut di chat pribadi."),private_text:"Kita lanjut soal menu. Pilihan mana yang mau dibahas dulu?"};
+await request("/v1/event",privateDone,auth(service.key));
+assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
+  [ownerId,"Kita lanjut soal menu. Pilihan mana yang mau dibahas dulu?"],
+  [-99,"Siap, lanjut di chat pribadi."],
+]);
+const sentAfterPrivate=sent.length;
+assert.equal((await request("/v1/event",privateDone,auth(service.key))).data.duplicate,true);
+assert.equal(sent.length,sentAfterPrivate);
+await skip(other,await poll(other.key));
+await deliver(946,ownerId,ownerId,"Lanjut yang tadi");
+const privateFollow=await poll(service.key);
+assert.equal(privateFollow.private_context.at(-1).assistant.text,"Kita lanjut soal menu. Pilihan mana yang mau dibahas dulu?");
+await finish(service.key,privateFollow,"ok");
+// Fallback is deterministic even if the assistant omits private_text.
+await deliver(947,79,-99,"@oldbot Sarah, lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:7}]);
+const nonOwnerFallback=await poll(service.key);
+await finish(service.key,nonOwnerFallback,"Balasan grup non-owner.");
+assert.deepEqual(replies.at(-1).chat_id,-99);
+assert.equal(replies.at(-1).text,"Balasan grup non-owner.");
+await skip(other,await poll(other.key));
+await deliver(948,ownerId,-99,"@oldbot Sarah, bahas menu",[{type:"mention",offset:0,length:7}]);
+const ordinaryOwner=await poll(service.key);
+await finish(service.key,ordinaryOwner,"Balasan grup owner biasa.");
+assert.deepEqual([replies.at(-1).chat_id,replies.at(-1).text],[-99,"Balasan grup owner biasa."]);
+await skip(other,await poll(other.key));
+await deliver(949,ownerId,-99,"@oldbot lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:7}]);
+const fallbackPrivate=await poll(service.key);
+const fallbackDone=event(fallbackPrivate,"Kita lanjut soal YouTube. Tema channel apa yang mau dipilih dulu?");
+await request("/v1/event",fallbackDone,auth(service.key));
+assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
+  [ownerId,"Kita lanjut soal YouTube. Tema channel apa yang mau dipilih dulu?"],
+  [-99,"Siap, lanjut di chat pribadi."],
+]);
+const sentAfterFallback=sent.length;
+assert.equal((await request("/v1/event",fallbackDone,auth(service.key))).data.duplicate,true);
+assert.equal(sent.length,sentAfterFallback);
+await skip(other,await poll(other.key));
+// Capitalized stored username and the exact screenshot wording still address Sarah.
+sqlite.prepare("UPDATE channels SET username='Sarahseblak_Bot' WHERE id=100").run();
+await deliver(951,ownerId,-99,"@Sarahseblak_Bot lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:16}]);
+const screenshotPrivate=await poll(service.key);
+await finish(service.key,screenshotPrivate,"Kita lanjut soal YouTube dari chat pribadi ini.");
+assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
+  [ownerId,"Kita lanjut soal YouTube dari chat pribadi ini."],
+  [-99,"Siap, lanjut di chat pribadi."],
+]);
+await skip(other,await poll(other.key));
+await deliver(952,ownerId,-99,"@AdelRendang_Bot lanjutkan pembahasan terakhir kita di pribadi",[{type:"mention",offset:0,length:17}]);
+const otherBotPrivate=await poll(service.key);
+await finish(service.key,otherBotPrivate,"Balasan grup untuk bot lain.");
+assert.deepEqual([replies.at(-1).chat_id,replies.at(-1).text],[-99,"Balasan grup untuk bot lain."]);
+await skip(other,await poll(other.key));
+// The same fallback is generic across assistants, usernames, and name forms.
+for (const [index,{name,username,text,mention}] of [
+  {name:"Adel",username:"AdelRendang_Bot",text:"@AdelRendang_Bot lanjutkan pembahasan terakhir kita di pribadi",mention:true},
+  {name:"Sastia",username:"SastiaKuahKuning_Bot",text:"@SASTIAKUAHKUNING_BOT lanjutkan pembahasan terakhir kita di pribadi",mention:true},
+  {name:"Manajer Frea Proyek",username:"FreaMercon_Bot",text:"Frea, lanjutkan pembahasan terakhir kita di pribadi"},
+  {name:"Nadia",username:"NadiaSambalado_Bot",text:"@NadiaSambalado_Bot lanjutkan pembahasan terakhir kita di pribadi",mention:true},
+  {name:"Muse Ajeng",username:"KeylaBakso_Bot",text:"Ajeng, lanjutkan pembahasan terakhir kita di pribadi"},
+].entries()) {
+  sqlite.prepare("UPDATE channels SET username=? WHERE id=100").run(username);
+  sqlite.prepare("UPDATE muses SET name=? WHERE id=?").run(name,service.id);
+  const tag=text.split(" ")[0];
+  await deliver(953+index,ownerId,-99,text,mention?[{type:"mention",offset:0,length:tag.length}]:[]);
+  const job=await poll(service.key);
+  await finish(service.key,job,`Kita lanjut di pribadi bersama ${name}.`);
+  assert.deepEqual(replies.slice(-2).map(r=>[r.chat_id,r.text]),[
+    [ownerId,`Kita lanjut di pribadi bersama ${name}.`],
+    [-99,"Siap, lanjut di chat pribadi."],
+  ]);
+  await skip(other,await poll(other.key));
+}
+sqlite.prepare("UPDATE muses SET name='Muse A' WHERE id=?").run(service.id);
+sqlite.prepare("UPDATE channels SET username='oldbot' WHERE id=100").run();
+failPrivateChatId=ownerId;
+await deliver(950,ownerId,-99,"@oldbot Sarah, lanjut chat pribadi soal menu",[{type:"mention",offset:0,length:7}]);
+const failedPrivate=await poll(service.key);
+const failedDone=event(failedPrivate,"Pembuka yang belum terkirim");
+await request("/v1/event",failedDone,auth(service.key));
+assert.deepEqual([replies.at(-1).chat_id,replies.at(-1).text],[-99,
+  "Aku belum bisa mengirim chat pribadi. Tekan Start di @oldbot, lalu ulangi perintah lanjut pribadi di grup."]);
+assert.equal(privateAttempts,1);
+assert.equal((await request("/v1/event",failedDone,auth(service.key))).data.duplicate,true);
+assert.equal(privateAttempts,1);
+failPrivateChatId=null;
+await skip(other,await poll(other.key));
 await group(936,false,22,{text:"转发",from:{id:ownerId},forward_origin:{type:"user"}});
 const forwarded=await poll(service.key);
 assert.equal(forwarded.is_owner,false);
